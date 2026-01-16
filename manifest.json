@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "FB Ad Detector",
+  "version": "1.0",
+  "description": "Facebook AD Detector",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "FB Ad Detector"
+  },
+  "permissions": ["storage", "tabs", "scripting"],
+  "host_permissions": [
+    "https://fb-scamhunter-backend.onrender.com/*",
+    "https://www.facebook.com/*",
+    "https://m.facebook.com/*",
+    "http://192.168.56.129:8000/*",
+    "http://127.0.0.1:8000/*"
+
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.facebook.com/*",
+        "https://m.facebook.com/*"
+      ],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
