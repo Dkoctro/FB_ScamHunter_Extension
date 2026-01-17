@@ -1,9 +1,9 @@
 (() => {
-  const SPONSORED_CHARS = ['贊', '助'];
   const POST_SELECTOR = '[aria-posinset], [role="article"], [data-pagelet]';
-  // const SERVER_URL = 'https://fb-scamhunter-backend.onrender.com/analyze';
+  const POST_ROOT_SELECTOR = '[aria-posinset], [role="article"]';
+  // const SERVER_URL = 'https://fb-scamhunter-back end.onrender.com/analyze';
   const SERVER_URL = 'http://192.168.56.129:8000/analyze';
-  const processed = new WeakSet();
+  const processed = new WeakMap();
   const loggedSignatures = new Set();
   let autoEnabled = null;
   let observing = false;
@@ -16,20 +16,97 @@
     return (
       node.closest('[aria-posinset]') ||
       node.closest('[role="article"]') ||
-      node.closest('[data-pagelet]') ||
       node
     );
+  };
+
+  const normalizePostRoot = (node) => {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return null;
+    if (node.matches(POST_ROOT_SELECTOR)) return node;
+    return node.closest(POST_ROOT_SELECTOR);
   };
 
   const normalizeText = (value) =>
     value
       .replace(/[\s\u200b-\u200f\u202a-\u202e\u2060\ufeff]+/g, '')
       .replace(/[·•‧・∙⋅]/g, '');
-
-  const hasSponsoredLabel = (root) => {
-    const text = root.textContent || '';
+  const getPostSignature = (post) => {
+    const text = post?.textContent || '';
     const normalized = normalizeText(text);
-    return SPONSORED_CHARS.every((ch) => normalized.includes(ch));
+    return hashString(normalized.slice(0, 5000));
+  };
+
+  const shouldProcessPost = (post) => {
+    const signature = getPostSignature(post);
+    const prev = processed.get(post);
+    if (prev === signature) return false;
+    processed.set(post, signature);
+    return true;
+  };
+
+
+  const hasAdAboutLink = (root) => Boolean(root.querySelector('[href*="ads"]'));
+  const hasCtaRole = (root) => Boolean(root.querySelector('[data-ad-rendering-role^="cta"]'));
+  const sponsoredLabels = new Set(['sponsored', '\u8d0a\u52a9', '\u8d5e\u52a9']);
+  const hasSponsoredText = (text) => {
+    if (!text) return false;
+    const normalized = text.trim().toLowerCase();
+    if (!normalized) return false;
+    if (sponsoredLabels.has(normalized)) return true;
+    const cleaned = normalized.replace(/[·•・\u00b7\u2022]/g, '').trim();
+    return sponsoredLabels.has(cleaned);
+  };
+  const hasSponsoredLabel = (root) => {
+    if (!root) return false;
+    const ariaNodes = root.querySelectorAll('[aria-label]');
+    for (const node of ariaNodes) {
+      if (hasSponsoredText(node.getAttribute('aria-label'))) return true;
+    }
+    const textNodes = root.querySelectorAll('span, a, div');
+    for (const node of textNodes) {
+      if (node.childElementCount > 0) continue;
+      const text = node.textContent;
+      if (text && text.length <= 30 && hasSponsoredText(text)) return true;
+    }
+    return false;
+  };
+  const findAdAboutLink = (node) => {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return null;
+    if (node.matches('a[href*="/ads/about"]')) return node;
+    return node.querySelector('a[href*="/ads/about"]');
+  };
+  const findCtaRoleNode = (node) => {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return null;
+    if (node.matches('[data-ad-rendering-role^="cta"]')) return node;
+    return node.querySelector('[data-ad-rendering-role^="cta"]');
+  };
+
+  const scanForAdMarkers = (root) => {
+    if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
+    const links = root.querySelectorAll('a[href*="/ads/about"]');
+    links.forEach((link) => {
+      const adPost = link.closest(POST_ROOT_SELECTOR);
+      if (adPost) checkPost(adPost, true);
+    });
+    const ctaNodes = root.querySelectorAll('[data-ad-rendering-role^="cta"]');
+    ctaNodes.forEach((cta) => {
+      const adPost = cta.closest(POST_ROOT_SELECTOR);
+      if (adPost) checkPost(adPost, true);
+    });
+  };
+  const findPostNode = (node) => {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return null;
+    if (node.matches(POST_ROOT_SELECTOR)) return node;
+    return node.querySelector(POST_ROOT_SELECTOR);
+  };
+  const scanForPosts = (root) => {
+    if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
+    if (root.matches(POST_ROOT_SELECTOR)) {
+      checkPost(root);
+      return;
+    }
+    const posts = root.querySelectorAll(POST_ROOT_SELECTOR);
+    posts.forEach((post) => checkPost(post));
   };
 
   const getText = (el) => (el ? el.textContent.trim() : '');
@@ -442,17 +519,15 @@
 
   const logAd = (root) => {
     if (!autoEnabled) return;
-    if (!root || processed.has(root)) return;
+    if (!root) return;
     const meta = extractMetadata(root);
     const signature = getSignature(meta);
     if (loggedSignatures.has(signature)) {
-      processed.add(root);
       return;
     }
     console.log(' Ad metadata:', meta);
     sendAdToServer(meta, root);
     loggedSignatures.add(signature);
-    processed.add(root);
   };
 
   const emitManualResult = (payload) => {
@@ -483,11 +558,13 @@
     return { type: 'manualAnalyzeResult', result: null, meta, source };
   };
 
-  const checkPost = (post) => {
+  const checkPost = (post, forceAd = false) => {
     if (!autoEnabled) return;
-    if (!post || processed.has(post)) return;
-    if (hasSponsoredLabel(post)) {
-      logAd(post);
+    const realPost = normalizePostRoot(post);
+    if (!realPost) return;
+    if (!forceAd && !shouldProcessPost(realPost)) return;
+    if (forceAd || hasAdAboutLink(realPost) || hasCtaRole(realPost) || hasSponsoredLabel(realPost)) {
+      logAd(realPost);
     }
   };
 
@@ -496,13 +573,21 @@
     if (!node || node.nodeType !== Node.ELEMENT_NODE) return;
 
     if (node === document.body || node.matches('html, body')) {
-      document.querySelectorAll(POST_SELECTOR).forEach(checkPost);
+      scanForAdMarkers(document.body);
+      scanForPosts(document.body);
       return;
     }
 
-    const post = findPostRoot(node);
-    if (post) {
-      checkPost(post);
+    const adLink = findAdAboutLink(node);
+    const ctaNode = findCtaRoleNode(node);
+    if (adLink || ctaNode) {
+      scanForAdMarkers(node);
+      return;
+    }
+    const postNode = findPostNode(node);
+    if (postNode) {
+      scanForPosts(node);
+      return;
     }
   };
 
@@ -510,6 +595,10 @@
     if (observer) return;
     observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
+        if (mutation.type === 'attributes') {
+          scanNode(mutation.target);
+          continue;
+        }
         for (const node of mutation.addedNodes) {
           scanNode(node);
         }
@@ -521,7 +610,12 @@
     if (observing) return;
     ensureObserver();
     scanNode(document.body);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      // attributeFilter: ['href']
+    });
     observing = true;
   };
 
